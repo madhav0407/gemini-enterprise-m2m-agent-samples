@@ -1,0 +1,9 @@
+# Dependencies for deploying the ADK sample agent to Vertex AI Agent Engine.
+# Install separately from the root requirements.txt only if you are deploying
+# this sample agent yourself:
+#   pip install -r sample-agents/adk-it-incident-agent/requirements.txt
+google-adk>=1.5.0
+google-cloud-aiplatform[adk,agent_engines]>=1.112.0
+google-genai>=1.0.0
+cloudpickle>=3.0.0
+pydantic>=2.0.0
