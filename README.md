@@ -6,8 +6,8 @@ Runnable reference samples demonstrating how external machines, services, and or
 
 Every call to a `RESTRICTED` Gemini Enterprise agent passes through two authorization layers:
 
-1. **Project-level IAM (`roles/discoveryengine.user`)** — allows calling Gemini Enterprise endpoints and consuming quota without granting app-wide admin permissions (`roles/discoveryengine.editor` / `agentspaceAdmin` must **not** be granted to caller bots, as `discoveryengine.agents.manage` bypasses `RESTRICTED` sharing).
-2. **Per-agent IAM (`roles/discoveryengine.agentUser`)** — grants access strictly to the specific `RESTRICTED` agent via `v1alpha .../agents/{AGENT_ID}:setIamPolicy`.
+1. **Project-level IAM (`roles/discoveryengine.user`):** Allows calling Gemini Enterprise endpoints and consuming quota without granting app-wide admin permissions (`roles/discoveryengine.editor` and `agentspaceAdmin` must **not** be granted to caller bots, as `discoveryengine.agents.manage` bypasses `RESTRICTED` sharing).
+2. **Per-agent IAM (`roles/discoveryengine.agentUser`):** Grants access strictly to the specific `RESTRICTED` agent via `v1alpha .../agents/{AGENT_ID}:setIamPolicy`.
 
 ## Repository Structure
 

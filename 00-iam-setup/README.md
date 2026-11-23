@@ -1,4 +1,4 @@
-# 00 — Shared IAM & Agent Lockdown Setup
+# 00: Shared IAM & Agent Lockdown Setup
 
 This folder configures the two-layer security model shared by all authentication patterns (`01-authentication/`).
 
@@ -6,7 +6,7 @@ This folder configures the two-layer security model shared by all authentication
 
 1. **Project-level IAM (`roles/discoveryengine.user`)**
    Grants `discoveryengine.assistants.assist` and `serviceusage.services.use` without granting `discoveryengine.agents.manage`.
-   > **Important:** Never grant `roles/discoveryengine.editor` or `roles/discoveryengine.agentspaceAdmin` to caller bots—those roles include `discoveryengine.agents.manage`, which bypasses `RESTRICTED` visibility across every agent in the app.
+   > **Important:** Never grant `roles/discoveryengine.editor` or `roles/discoveryengine.agentspaceAdmin` to caller bots. Those roles include `discoveryengine.agents.manage`, which bypasses `RESTRICTED` visibility across every agent in the app.
 2. **Per-agent IAM (`RESTRICTED` + `roles/discoveryengine.agentUser`)**
    Locks the target agent to `sharingConfig.scope = "RESTRICTED"` and explicitly lists which `serviceAccount:`, `principal://`, or `principalSet://` identities may invoke it via `v1alpha .../agents/{AGENT_ID}:setIamPolicy`.
 

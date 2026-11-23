@@ -1,4 +1,4 @@
-# 01 — Machine-to-Machine Authentication Patterns
+# 01: Machine-to-Machine Authentication Patterns
 
 This section demonstrates **three production patterns** for authenticating non-human callers to a `RESTRICTED` Gemini Enterprise agent:
 

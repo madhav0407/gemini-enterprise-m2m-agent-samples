@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from shared.config import SampleConfig, load_config  # noqa: E402
+from shared.ge_client import list_agents  # noqa: E402
 
 DEFAULT_DEFINITION_PATH = SCRIPT_DIR / "agent_definition.json"
 DEFAULT_INSTRUCTION_PATH = SCRIPT_DIR / "instruction.md"
@@ -70,9 +71,10 @@ def create_or_reuse_agent(
     display_name = definition["displayName"]
 
     if not force_create:
-        list_resp = requests.get(agents_url, headers=headers, timeout=60)
-        list_resp.raise_for_status()
-        for existing in list_resp.json().get("agents", []):
+        list_status, list_body = list_agents(config, token)
+        if list_status != 200 or not isinstance(list_body, dict):
+            raise RuntimeError(f"ListAgents failed ({list_status}): {list_body}")
+        for existing in list_body.get("agents", []):
             if existing.get("displayName") == display_name:
                 print(
                     f"Reusing existing Workflow Builder agent '{display_name}': "

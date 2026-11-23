@@ -35,6 +35,7 @@ for path in (str(REPO_ROOT), str(SCRIPT_DIR)):
         sys.path.insert(0, path)
 
 from shared.config import SampleConfig, load_config  # noqa: E402
+from shared.ge_client import list_agents  # noqa: E402
 
 DEFAULT_DISPLAY_NAME = "IT Incident Lookup Agent"
 DEFAULT_DESCRIPTION = (
@@ -149,9 +150,10 @@ def register_in_gemini_enterprise(
     headers = _ge_headers(token, config.project_id)
 
     if not force_create:
-        list_resp = requests.get(agents_url, headers=headers, timeout=60)
-        list_resp.raise_for_status()
-        for existing in list_resp.json().get("agents", []):
+        list_status, list_body = list_agents(config, token)
+        if list_status != 200 or not isinstance(list_body, dict):
+            raise RuntimeError(f"ListAgents failed ({list_status}): {list_body}")
+        for existing in list_body.get("agents", []):
             if existing.get("displayName") == display_name:
                 current_re = (
                     existing.get("adkAgentDefinition", {})

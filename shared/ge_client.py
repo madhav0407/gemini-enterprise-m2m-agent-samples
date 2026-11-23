@@ -29,12 +29,22 @@ def _headers(access_token: str, project_id: str) -> dict[str, str]:
 
 
 def list_agents(config: SampleConfig, access_token: str) -> tuple[int, Any]:
-    """Lists registered agents in the Gemini Enterprise app (v1alpha)."""
+    """Lists all registered agents in the Gemini Enterprise app (v1alpha), following pagination."""
     url = f"https://{config.api_host}/v1alpha/{config.assistant_path()}/agents"
-    resp = requests.get(
-        url, headers=_headers(access_token, config.project_id), timeout=60
-    )
-    return resp.status_code, _safe_json(resp)
+    headers = _headers(access_token, config.project_id)
+    all_agents: list[dict[str, Any]] = []
+    page_token = ""
+
+    while True:
+        params = {"pageToken": page_token} if page_token else None
+        resp = requests.get(url, headers=headers, params=params, timeout=60)
+        body = _safe_json(resp)
+        if resp.status_code != 200 or not isinstance(body, dict):
+            return resp.status_code, body
+        all_agents.extend(body.get("agents", []))
+        page_token = body.get("nextPageToken", "")
+        if not page_token:
+            return 200, {"agents": all_agents}
 
 
 def get_a2a_card(
@@ -46,6 +56,62 @@ def get_a2a_card(
         url, headers=_headers(access_token, config.project_id), timeout=60
     )
     return resp.status_code, _safe_json(resp)
+
+
+def _extract_parts_text(parts: list[Any]) -> str:
+    texts: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            texts.append(part["text"])
+        elif isinstance(part.get("root"), dict) and isinstance(
+            part["root"].get("text"), str
+        ):
+            texts.append(part["root"]["text"])
+    return "".join(texts)
+
+
+def _extract_a2a_payload_text_and_context(body: Any) -> tuple[str, str | None]:
+    """Extracts text and contextId from either an A2A Message or Task payload."""
+    if not isinstance(body, dict):
+        return "", None
+
+    msg = body.get("message")
+    if isinstance(msg, dict):
+        parts = msg.get("content") or msg.get("parts") or []
+        return _extract_parts_text(parts).strip(), msg.get("contextId")
+
+    task = body.get("task")
+    if isinstance(task, dict):
+        texts: list[str] = []
+        for artifact in task.get("artifacts", []):
+            if isinstance(artifact, dict):
+                parts = artifact.get("parts") or artifact.get("content") or []
+                texts.append(_extract_parts_text(parts))
+        if not "".join(texts).strip():
+            status_msg = task.get("status", {}).get("message", {})
+            if isinstance(status_msg, dict):
+                parts = status_msg.get("content") or status_msg.get("parts") or []
+                texts.append(_extract_parts_text(parts))
+        return "".join(texts).strip(), task.get("contextId")
+
+    # Direct Message or Task fields at top-level (e.g. streamed event chunks)
+    if "content" in body or "parts" in body:
+        parts = body.get("content") or body.get("parts") or []
+        return _extract_parts_text(parts).strip(), body.get("contextId")
+
+    artifact = body.get("artifactUpdate", {}).get("artifact")
+    if isinstance(artifact, dict):
+        parts = artifact.get("parts") or artifact.get("content") or []
+        return _extract_parts_text(parts).strip(), body.get("contextId")
+
+    status_msg = body.get("statusUpdate", {}).get("status", {}).get("message")
+    if isinstance(status_msg, dict):
+        parts = status_msg.get("content") or status_msg.get("parts") or []
+        return _extract_parts_text(parts).strip(), body.get("contextId")
+
+    return "", body.get("contextId")
 
 
 def invoke_a2a_send(
@@ -88,15 +154,103 @@ def invoke_a2a_send(
             error_message=err_msg,
         )
 
-    msg = body.get("message", {}) if isinstance(body, dict) else {}
-    answer_text = "".join(
-        part.get("text", "") for part in msg.get("content", [])
-    ).strip()
+    answer_text, resolved_context = _extract_a2a_payload_text_and_context(body)
     return ApiResult(
         status_code=resp.status_code,
         raw_body=body,
         answer_text=answer_text,
-        session_or_context_id=msg.get("contextId"),
+        session_or_context_id=resolved_context,
+    )
+
+
+def invoke_a2a_stream(
+    config: SampleConfig,
+    access_token: str,
+    agent_id: str,
+    prompt: str,
+    context_id: str | None = None,
+    message_id: str | None = None,
+) -> ApiResult:
+    """Streams a Gemini Enterprise agent response via the v1 A2A SSE proxy (message:stream)."""
+    import json
+
+    url = (
+        f"https://{config.api_host}/v1/{config.agent_path(agent_id)}"
+        "/a2a/v1/message:stream"
+    )
+    message: dict[str, Any] = {
+        "messageId": message_id or f"msg-{uuid.uuid4().hex[:12]}",
+        "role": "ROLE_USER",
+        "content": [{"text": prompt}],
+    }
+    if context_id:
+        message["contextId"] = context_id
+
+    headers = _headers(access_token, config.project_id)
+    headers["Accept"] = "text/event-stream"
+
+    resp = requests.post(
+        url,
+        headers=headers,
+        json={"message": message},
+        stream=True,
+        timeout=120,
+    )
+    if resp.status_code != 200:
+        body = _safe_json(resp)
+        err_msg = (
+            body.get("error", {}).get("message")
+            if isinstance(body, dict)
+            else str(body)
+        )
+        return ApiResult(
+            status_code=resp.status_code,
+            raw_body=body,
+            error_message=err_msg,
+        )
+
+    events: list[Any] = []
+    chunks_text: list[str] = []
+    resolved_context: str | None = None
+
+    for raw_line in resp.iter_lines(decode_unicode=True):
+        if not raw_line:
+            continue
+        line = raw_line.strip()
+        if line.startswith("data:"):
+            data_str = line[len("data:") :].strip()
+            if not data_str or data_str == "[DONE]":
+                continue
+            try:
+                event_obj = json.loads(data_str)
+            except ValueError:
+                continue
+            events.append(event_obj)
+            payload = event_obj.get("result", event_obj) if isinstance(event_obj, dict) else event_obj
+            text_piece, ctx = _extract_a2a_payload_text_and_context(payload)
+            if text_piece:
+                chunks_text.append(text_piece)
+            if ctx:
+                resolved_context = ctx
+
+    # Fallback if endpoint returned a non-SSE JSON array or single JSON object
+    if not events:
+        body = _safe_json(resp)
+        items = body if isinstance(body, list) else [body]
+        for item in items:
+            payload = item.get("result", item) if isinstance(item, dict) else item
+            text_piece, ctx = _extract_a2a_payload_text_and_context(payload)
+            if text_piece:
+                chunks_text.append(text_piece)
+            if ctx:
+                resolved_context = ctx
+        events = items
+
+    return ApiResult(
+        status_code=200,
+        raw_body=events,
+        answer_text="".join(chunks_text).strip(),
+        session_or_context_id=resolved_context,
     )
 
 

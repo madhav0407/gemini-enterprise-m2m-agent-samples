@@ -74,7 +74,7 @@ echo "==> Checking Workload Identity Pool '${WIF_POOL_ID}'..."
 if ! gcloud iam workload-identity-pools describe "${WIF_POOL_ID}" \
   --location="global" \
   --project="${PROJECT_ID}" >/dev/null 2>&1; then
-  echo "    Pool not found — bootstrapping via Case 2 setup_wif_pool.sh..."
+  echo "    Pool not found; bootstrapping via Case 2 setup_wif_pool.sh..."
   "${REPO_ROOT}/01-authentication/02-wif-direct-principal/setup_wif_pool.sh"
 else
   echo "    Reusing existing pool '${WIF_POOL_ID}'."
@@ -108,8 +108,12 @@ if [[ "${GRANT_AGENT_ACCESS}" == "true" ]]; then
     echo "Error: Set WORKFLOW_AGENT_ID in .env before passing --grant-agent-access." >&2
     exit 1
   fi
+  PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+  if [[ ! -x "${PYTHON_BIN}" ]]; then
+    PYTHON_BIN="python3"
+  fi
   echo "==> Granting per-agent roles/discoveryengine.agentUser on Finance Agent ${WORKFLOW_AGENT_ID}..."
-  python3 "${REPO_ROOT}/00-iam-setup/set_agent_iam.py" \
+  "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/set_agent_iam.py" \
     --agent-id "${WORKFLOW_AGENT_ID}" \
     --add-member "serviceAccount:${WIF_SA_EMAIL}"
 else

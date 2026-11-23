@@ -28,7 +28,7 @@ sequenceDiagram
 
 | Criterion | Pattern 2: Direct WIF (`02-wif-direct-principal/`) | Pattern 3: WIF + SA Impersonation (`03-wif-sa-impersonation/`) |
 | --- | --- | --- |
-| **Network hops per token** | **1 hop** (`STS` only — lowest latency) | **2 hops** (`STS` -> `iamcredentials`) |
+| **Network hops per token** | **1 hop** (`STS` only, lowest latency) | **2 hops** (`STS` -> `iamcredentials`) |
 | **GCP Service Accounts to manage** | **Zero** | **One per logical role / persona** |
 | **Per-agent IAM binding** | `principal://...` or `principalSet://...` | `serviceAccount:<WIF_SA_EMAIL>` |
 | **Identity fan-in** | Each pool/attribute bound directly on the agent | Many external pools/attributes can fan into **one** Service Account |
@@ -55,24 +55,29 @@ python 01-authentication/03-wif-sa-impersonation/verify_case3.py
 
 ### 3. Manual Invocation (`call_agent.py`, `google-auth` Credential Config, or `curl`)
 
-**Python (explicit 2-hop exchange):**
+**Python (explicit 2-hop exchange, supports `--show-card` and `--stream`):**
 ```bash
 python 01-authentication/03-wif-sa-impersonation/call_agent.py \
   --subject fin-bot-1 \
   --department finance \
   --lifetime 900 \
+  --show-card \
   --agent-id "$WORKFLOW_AGENT_ID"
 ```
 
-**Production `google-auth` zero-code credential config (optional):**
-In production on Azure / AWS / on-prem, you can generate a keyless WIF credential configuration file so `google.auth.default()` executes both hops automatically:
+**Production `google-auth` zero-code credential config (`--cred-config`):**
+In production on Azure / AWS / on-prem, you can generate a keyless WIF credential configuration file so `google-auth` executes both hops automatically:
 ```bash
 gcloud iam workload-identity-pools create-cred-config \
   "projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL_ID}/providers/${WIF_PROVIDER_ID}" \
   --service-account="${WIF_SA_EMAIL}" \
   --credential-source-file="/var/run/secrets/oidc/token" \
   --output-file="wif-cred-config.json"
-# Point GOOGLE_APPLICATION_CREDENTIALS=wif-cred-config.json (contains zero private keys!)
+
+# Pass --cred-config (wif-cred-config.json contains zero private keys!)
+python 01-authentication/03-wif-sa-impersonation/call_agent.py \
+  --cred-config wif-cred-config.json \
+  --agent-id "$WORKFLOW_AGENT_ID"
 ```
 
 **`curl` equivalent (2-hop STS -> IAM Credentials -> Gemini Enterprise):**

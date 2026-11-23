@@ -1,6 +1,6 @@
 # Case 1: Direct Google Identity (GCP Service Account / Keyless ADC)
 
-Use this pattern when your caller workload **already runs on Google Cloud** — such as **Cloud Run**, **GKE (Workload Identity)**, **Compute Engine**, **Cloud Workflows**, or **Cloud Scheduler** — and authenticates natively with an attached **Google Cloud Service Account**.
+Use this pattern when your caller workload **already runs on Google Cloud** (such as **Cloud Run**, **GKE**, **Compute Engine**, **Cloud Workflows**, or **Cloud Scheduler**) and authenticates natively with an attached **Google Cloud Service Account**.
 
 ## Architecture Flow
 
@@ -50,11 +50,18 @@ python 01-authentication/01-direct-google-identity/verify_case1.py
 
 ### 3. Manual Invocation (`call_agent.py` or `curl`)
 
-**Python:**
+**Python (supports `--show-card` and `--stream`):**
 ```bash
 # Authorized agent -> HTTP 200 (VERIFIED-ADK-2026)
 python 01-authentication/01-direct-google-identity/call_agent.py \
   --agent-id "$ADK_AGENT_ID" \
+  --show-card \
+  --prompt "Check status and verification code for INC-100."
+
+# Streamed A2A SSE response (POST .../a2a/v1/message:stream)
+python 01-authentication/01-direct-google-identity/call_agent.py \
+  --agent-id "$ADK_AGENT_ID" \
+  --stream \
   --prompt "Check status and verification code for INC-100."
 
 # Unshared agent in the same app -> HTTP 403

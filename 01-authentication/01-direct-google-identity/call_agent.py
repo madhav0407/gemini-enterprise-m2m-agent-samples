@@ -25,7 +25,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from shared.config import SampleConfig, load_config  # noqa: E402
-from shared.ge_client import invoke_a2a_send  # noqa: E402
+from shared.ge_client import (  # noqa: E402
+    get_a2a_card,
+    invoke_a2a_send,
+    invoke_a2a_stream,
+)
 
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 DEFAULT_PROMPT = "Check status and verification code for INC-100."
@@ -85,10 +89,22 @@ def parse_args() -> argparse.Namespace:
         default="auto",
         help="Authentication mode (default: auto).",
     )
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="Use A2A SSE streaming (POST .../a2a/v1/message:stream) instead of message:send.",
+    )
+    parser.add_argument(
+        "--show-card",
+        action="store_true",
+        help="Fetch and print the agent's A2A Agent Card (GET .../a2a/v1/card) before invoking.",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
+    import json
+
     args = parse_args()
     config = load_config()
     agent_id = args.agent_id.strip() or config.adk_agent_id
@@ -98,9 +114,29 @@ def main() -> None:
     token, identity_desc = get_service_account_token(config, args.auth_mode)
     print(f"Caller Identity : {identity_desc}")
     print(f"Target Agent ID : {agent_id}")
+
+    if args.show_card:
+        card_status, card_body = get_a2a_card(config, token, agent_id)
+        print(f"Agent Card HTTP : {card_status}")
+        if card_status == 200 and isinstance(card_body, dict):
+            print(
+                "Agent Card      : "
+                + json.dumps(
+                    {
+                        "name": card_body.get("name"),
+                        "description": card_body.get("description"),
+                        "capabilities": card_body.get("capabilities"),
+                    }
+                )
+            )
+        else:
+            print(f"Agent Card Body : {card_body}")
+
+    print(f"Invocation Mode : {'A2A message:stream' if args.stream else 'A2A message:send'}")
     print(f"Prompt          : {args.prompt}\n")
 
-    result = invoke_a2a_send(
+    invoke_fn = invoke_a2a_stream if args.stream else invoke_a2a_send
+    result = invoke_fn(
         config=config,
         access_token=token,
         agent_id=agent_id,

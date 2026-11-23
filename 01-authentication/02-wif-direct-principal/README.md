@@ -1,6 +1,6 @@
 # Case 2: Direct Workload Identity Federation (`principal://` & `principalSet://`)
 
-Use this pattern when your caller workload runs **outside Google Cloud** — such as an orchestrator in **Microsoft Azure (Entra ID)**, **ServiceNow**, **AWS**, **GitHub Actions**, or **Kubernetes on-prem** — and you want **1-hop authentication** directly to a `RESTRICTED` Gemini Enterprise agent **without creating or managing any Google Cloud Service Accounts**.
+Use this pattern when your caller workload runs **outside Google Cloud** (such as an orchestrator in **Microsoft Azure / Entra ID**, **ServiceNow**, **AWS**, **GitHub Actions**, or **Kubernetes on-prem**) and you want **1-hop authentication** directly to a `RESTRICTED` Gemini Enterprise agent **without creating or managing any Google Cloud Service Accounts**.
 
 ## Architecture Flow
 
@@ -34,13 +34,13 @@ sequenceDiagram
 
 ### 1. Provision the Workload Identity Pool & OIDC Provider
 
-**Option A — Self-contained local OIDC simulator (default, zero external accounts needed):**
+**Option A: Self-contained local OIDC simulator (default, zero external accounts needed):**
 ```bash
 ./01-authentication/02-wif-direct-principal/setup_wif_pool.sh
 ```
 This generates a gitignored local RSA keypair + JWKS in `.local-idp/`, creates the pool `ge-m2m-external-pool` and provider `external-oidc-provider` mapping `google.subject=assertion.sub` and `attribute.department=assertion.department`, and grants project-level `roles/discoveryengine.user` to the pool.
 
-**Option B — Real Microsoft Entra ID (or any public OIDC issuer):**
+**Option B: Real Microsoft Entra ID (or any public OIDC issuer):**
 ```bash
 ./01-authentication/02-wif-direct-principal/setup_wif_pool.sh \
   --issuer-uri "https://login.microsoftonline.com/<ENTRA_TENANT_ID>/v2.0" \
@@ -58,15 +58,16 @@ python 01-authentication/02-wif-direct-principal/verify_case2.py
 
 ### 3. Manual Invocation (`call_agent.py` or `curl`)
 
-**Python:**
+**Python (supports `--cred-config`, `--show-card`, and `--stream`):**
 ```bash
 # Simulated IT Ops bot -> HTTP 200 (VERIFIED-ADK-2026)
 python 01-authentication/02-wif-direct-principal/call_agent.py \
   --subject it-bot-1 \
   --department it-ops \
+  --show-card \
   --agent-id "$ADK_AGENT_ID"
 
-# Or pass a real OIDC JWT from Microsoft Entra ID / GitHub Actions:
+# Pass a real OIDC JWT or a gcloud WIF credential config file:
 python 01-authentication/02-wif-direct-principal/call_agent.py \
   --subject-token "$ENTRA_OIDC_JWT" \
   --agent-id "$ADK_AGENT_ID"

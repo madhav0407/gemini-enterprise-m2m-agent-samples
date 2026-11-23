@@ -105,8 +105,12 @@ if [[ "${GRANT_AGENT_ACCESS}" == "true" ]]; then
     echo "Error: Set ADK_AGENT_ID in .env before passing --grant-agent-access." >&2
     exit 1
   fi
+  PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+  if [[ ! -x "${PYTHON_BIN}" ]]; then
+    PYTHON_BIN="python3"
+  fi
   echo "==> Granting per-agent roles/discoveryengine.agentUser on agent ${ADK_AGENT_ID}..."
-  python3 "${REPO_ROOT}/00-iam-setup/set_agent_iam.py" \
+  "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/set_agent_iam.py" \
     --agent-id "${ADK_AGENT_ID}" \
     --add-member "serviceAccount:${DIRECT_SA_EMAIL}"
 else
