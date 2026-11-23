@@ -4,6 +4,8 @@ Runnable reference samples demonstrating how external machines, services, and or
 
 ## Architecture Overview
 
+![Keyless M2M Access with Per-Agent IAM](assets/m2m-architecture-overview.png)
+
 Every call to a `RESTRICTED` Gemini Enterprise agent passes through two authorization layers:
 
 1. **Project-level IAM (`roles/discoveryengine.user`):** Allows calling Gemini Enterprise endpoints and consuming quota without granting app-wide admin permissions (`roles/discoveryengine.editor` and `agentspaceAdmin` must **not** be granted to caller bots, as `discoveryengine.agents.manage` bypasses `RESTRICTED` sharing).
@@ -20,6 +22,7 @@ gemini-enterprise-m2m-agent-samples/
 │   ├── 01-direct-google-identity/        # Case 1: Native GCP Service Account / ADC
 │   ├── 02-wif-direct-principal/          # Case 2: External IdP (e.g., Entra ID) -> STS -> GE (principal:// & principalSet://)
 │   └── 03-wif-sa-impersonation/          # Case 3: External IdP -> STS -> Service Account Impersonation -> GE
+├── assets/                               # Architecture overview diagram
 ├── sample-agents/                        # Minimal deterministic ADK + Workflow Builder sample agents
 │   ├── adk-it-incident-agent/            # Custom ADK agent (IT Operations domain, Vertex AI Agent Engine -> GE)
 │   └── workflow-finance-policy-agent/    # Native GE Workflow Builder agent (Finance Policy domain)
