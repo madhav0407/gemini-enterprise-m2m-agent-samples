@@ -30,6 +30,7 @@ class SampleConfig:
     wif_subject: str = ""
     wif_department: str = ""
     wif_sa_email: str = ""
+    license_config_id: str = ""
 
     @property
     def api_host(self) -> str:
@@ -57,6 +58,10 @@ def load_config(require_engine: bool = True) -> SampleConfig:
     location = os.getenv("LOCATION", "global").strip() or "global"
     engine_id = os.getenv("ENGINE_ID", "").strip()
 
+    license_config_id = os.getenv("LICENSE_CONFIG_ID", "").strip()
+    if license_config_id == "your-license-config-id":
+        license_config_id = ""
+
     missing = []
     if not project_id or project_id == "your-gcp-project-id":
         missing.append("PROJECT_ID")
@@ -83,4 +88,5 @@ def load_config(require_engine: bool = True) -> SampleConfig:
         wif_subject=os.getenv("WIF_SUBJECT", "").strip(),
         wif_department=os.getenv("WIF_DEPARTMENT", "").strip(),
         wif_sa_email=os.getenv("WIF_SA_EMAIL", "").strip(),
+        license_config_id=license_config_id,
     )

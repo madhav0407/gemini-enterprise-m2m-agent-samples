@@ -28,7 +28,8 @@ sequenceDiagram
 | --- | --- | --- |
 | **Single workload (`principal://`)** | `principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/subject/<SUB>` | Pin access to **one exact bot** (for example, `subject/it-bot-1` or an Entra ID App Object ID). |
 | **Attribute group (`principalSet://`)** | `principalSet://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/attribute.department/<DEPT>` | Grant access to **all bots sharing a verified OIDC claim** (for example, `attribute.department/it-ops`) without updating IAM per bot. |
-| **Entire pool (`principalSet://`)** | `principalSet://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/workloadIdentityPools/<POOL_ID>/*` | Every workload admitted by the pool's attribute condition should access the agent. |
+
+> **Licenses are per workload:** each `google.subject` that calls Gemini Enterprise needs its own Gemini Enterprise license (for example, `it-bot-1`), even when you share the agent with an attribute group. That's also why these samples don't share agents with an entire pool (`principalSet://.../*`).
 
 ## Step-by-Step Walkthrough
 
@@ -36,22 +37,24 @@ sequenceDiagram
 
 **Option A: Self-contained local OIDC simulator (default, zero external accounts needed):**
 ```bash
-./01-authentication/02-wif-direct-principal/setup_wif_pool.sh
+./01-authentication/02-wif-direct-principal/setup_wif_pool.sh --assign-license
 ```
-This generates a gitignored local RSA keypair + JWKS in `.local-idp/`, creates the pool `ge-m2m-external-pool` and provider `external-oidc-provider` mapping `google.subject=assertion.sub` and `attribute.department=assertion.department`, and grants project-level `roles/discoveryengine.user` to the pool.
+This generates a gitignored local RSA keypair + JWKS in `.local-idp/`, creates the pool `ge-m2m-external-pool` and provider `external-oidc-provider` mapping `google.subject=assertion.sub` and `attribute.department=assertion.department`, and grants project-level `roles/discoveryengine.user` to the pool. `--assign-license` assigns Gemini Enterprise licenses to the demo subjects `it-bot-1`, `it-bot-2`, and `fin-bot-1`, including the bots that the verification expects to be blocked, so those `403` checks test IAM rather than licensing. Omit it if the app's multi-region uses automatic license assignment.
 
 **Option B: Real Microsoft Entra ID (or any public OIDC issuer):**
 ```bash
 ./01-authentication/02-wif-direct-principal/setup_wif_pool.sh \
   --issuer-uri "https://login.microsoftonline.com/<ENTRA_TENANT_ID>/v2.0" \
-  --allowed-audiences "api://<ENTRA_APP_CLIENT_ID>"
+  --allowed-audiences "api://<ENTRA_APP_CLIENT_ID>" \
+  --license-subject "<WORKLOAD_SUBJECT>"
 ```
+With a real IdP, license each workload's exact `google.subject` with `--license-subject` (repeatable), or turn on automatic license assignment.
 
 ### 2. Run the Automated Verification (`principal://` + `principalSet://`)
 ```bash
 python 01-authentication/02-wif-direct-principal/verify_case2.py
 ```
-`verify_case2.py` verifies:
+`verify_case2.py` verifies (waiting up to 7 minutes for each IAM change to take effect; pass `--max-wait` to adjust):
 1. **Unshared baseline (`403`):** `it-bot-1` (`department=it-ops`) gets `HTTP 403` before per-agent sharing.
 2. **Single-bot `principal://` precision:** Granting `.../subject/it-bot-1` gives `it-bot-1` **`HTTP 200`** (`VERIFIED-ADK-2026`), while blocking sibling `it-bot-2` (`HTTP 403`) and blocking `it-bot-1` on the unshared Finance Policy Agent (`HTTP 403`).
 3. **Attribute-group `principalSet://` scaling:** Switching the binding to `.../attribute.department/it-ops` gives **both** `it-bot-1` and `it-bot-2` **`HTTP 200`**, while blocking `fin-bot-1` (`department=finance` in the *same* WIF pool → `HTTP 403`).

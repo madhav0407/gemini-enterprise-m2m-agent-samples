@@ -39,15 +39,15 @@ sequenceDiagram
 
 ### 1. Provision the Impersonated Service Account & WIF Binding
 ```bash
-./01-authentication/03-wif-sa-impersonation/setup_wif_impersonation.sh
+./01-authentication/03-wif-sa-impersonation/setup_wif_impersonation.sh --assign-license
 ```
-This reuses `ge-m2m-external-pool` from Case 2 (or creates it automatically if needed), creates `ge-m2m-wif-caller@<PROJECT_ID>.iam.gserviceaccount.com` with project-level `roles/discoveryengine.user`, and grants `roles/iam.workloadIdentityUser` on that Service Account **only** to `attribute.department/finance`.
+This reuses `ge-m2m-external-pool` from Case 2 (or creates it automatically if needed), creates `ge-m2m-wif-caller@<PROJECT_ID>.iam.gserviceaccount.com` with project-level `roles/discoveryengine.user`, and grants `roles/iam.workloadIdentityUser` on that Service Account **only** to `attribute.department/finance`. `--assign-license` assigns a Gemini Enterprise license to `ge-m2m-wif-caller@...`, the identity that Gemini Enterprise sees in this pattern (the external `fin-bot-1` workload doesn't need its own license here). Omit it if the app's multi-region uses automatic license assignment.
 
 ### 2. Run the Automated 4-Step Verification
 ```bash
 python 01-authentication/03-wif-sa-impersonation/verify_case3.py
 ```
-`verify_case3.py` verifies:
+`verify_case3.py` verifies (waiting up to 7 minutes for each IAM change to take effect; pass `--max-wait` to adjust):
 1. **Impersonation boundary (`403`):** `it-bot-1` (`department=it-ops`) is rejected with `HTTP 403` at `iamcredentials.googleapis.com` when attempting to impersonate `ge-m2m-wif-caller@...`.
 2. **Unshared agent baseline (`403`):** `fin-bot-1` (`department=finance`) mints a 15-minute `ge-m2m-wif-caller` token, and gets `HTTP 403` on the `RESTRICTED` **Finance Expense Policy Agent** before sharing.
 3. **Authorized call (`200`):** Granting `serviceAccount:<WIF_SA_EMAIL>` `roles/discoveryengine.agentUser` on `WORKFLOW_AGENT_ID` returns **`HTTP 200`** with `$350 per night`, `VP Finance`, and `POLICY-FIN-2026`.

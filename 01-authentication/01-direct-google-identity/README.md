@@ -27,6 +27,8 @@ sequenceDiagram
 | **1. Project IAM** | `projects/<PROJECT_ID>` | `roles/discoveryengine.user` | `serviceAccount:<DIRECT_SA_EMAIL>` | Allows calling Gemini Enterprise endpoints and billing quota without granting admin/bypass permissions. |
 | **2. Per-Agent IAM** | `.../agents/<ADK_AGENT_ID>` | `roles/discoveryengine.agentUser` | `serviceAccount:<DIRECT_SA_EMAIL>` | Grants access strictly to this `RESTRICTED` agent while keeping other agents in the same app blocked (`403`). |
 
+> **License:** `<DIRECT_SA_EMAIL>` also needs a Gemini Enterprise license in the app's multi-region. Pass `--assign-license` to `setup_sa.sh` (uses `LICENSE_CONFIG_ID` from `.env`), or turn on automatic license assignment. Requests from an unlicensed caller fail with `HTTP 400`.
+
 > **Security Best Practice (Zero JSON Keys):** Never download Service Account JSON keys. Inside GCP (Cloud Run, GKE, GCE), `call_agent.py` uses `google.auth.default()` automatically. From a local workstation, pass `--allow-local-impersonation` to `setup_sa.sh` so `call_agent.py` mints short-lived tokens via `impersonated_credentials` (`roles/iam.serviceAccountTokenCreator`).
 
 ## Step-by-Step Walkthrough
@@ -34,17 +36,17 @@ sequenceDiagram
 ### 1. Provision the Caller Service Account
 From the repository root:
 ```bash
-./01-authentication/01-direct-google-identity/setup_sa.sh --allow-local-impersonation
+./01-authentication/01-direct-google-identity/setup_sa.sh --allow-local-impersonation --assign-license
 ```
-This creates `ge-m2m-direct-caller@<PROJECT_ID>.iam.gserviceaccount.com` and grants **only** project-level `roles/discoveryengine.user` (leaving per-agent IAM ungranted so you can verify `403` enforcement first).
+This creates `ge-m2m-direct-caller@<PROJECT_ID>.iam.gserviceaccount.com` and grants **only** project-level `roles/discoveryengine.user` (leaving per-agent IAM ungranted so you can verify `403` enforcement first). `--assign-license` also assigns the Service Account a Gemini Enterprise license; omit it if the app's multi-region uses automatic license assignment.
 
 ### 2. Run the Automated 4-Point Verification
 ```bash
 python 01-authentication/01-direct-google-identity/verify_case1.py
 ```
-`verify_case1.py` proves:
+`verify_case1.py` proves (waiting up to 7 minutes for each IAM change to take effect; pass `--max-wait` to adjust):
 1. Calling the `RESTRICTED` **IT Incident Lookup Agent** *before* sharing returns **`HTTP 403`**.
-2. Granting `roles/discoveryengine.agentUser` to `serviceAccount:<DIRECT_SA_EMAIL>` via `:setIamPolicy` succeeds while preserving `etag` and existing owners.
+2. Granting `roles/discoveryengine.agentUser` to `serviceAccount:<DIRECT_SA_EMAIL>` via `:setIamPolicy` succeeds while preserving the policy `version`, `etag`, and existing bindings such as the owner.
 3. Calling the **IT Incident Lookup Agent** *after* sharing returns **`HTTP 200`** with `VERIFIED-ADK-2026`.
 4. Calling the **Finance Expense Policy Agent** in the *same* Gemini Enterprise app with the *same* Service Account token still returns **`HTTP 403`** (cross-agent isolation).
 

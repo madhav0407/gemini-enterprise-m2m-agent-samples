@@ -16,6 +16,8 @@ fi
 
 BOOTSTRAP_ADK=false
 MEMBER=""
+ROLE="roles/discoveryengine.user"
+USAGE="Usage: $0 [--bootstrap-adk] [--member <IAM_MEMBER>] [--role <ROLE>]"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,18 +29,45 @@ while [[ $# -gt 0 ]]; do
       MEMBER="$2"
       shift 2
       ;;
+    --role)
+      ROLE="$2"
+      shift 2
+      ;;
+    -h|--help)
+      cat <<EOF
+${USAGE}
+
+Options:
+  --bootstrap-adk      Enable the required APIs and grant roles/aiplatform.user to the
+                       Discovery Engine service agent (needed for the ADK sample agent).
+  --member <MEMBER>    Caller principal to grant the Layer-1 project role to.
+  --role <ROLE>        Layer-1 role to grant (default: roles/discoveryengine.user).
+                       roles/discoveryengine.agentspaceUser also works.
+EOF
+      exit 0
+      ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--bootstrap-adk] [--member <IAM_MEMBER>]" >&2
+      echo "${USAGE}" >&2
       exit 1
       ;;
   esac
 done
 
 if [[ "${BOOTSTRAP_ADK}" == "false" && -z "${MEMBER}" ]]; then
-  echo "Usage: $0 [--bootstrap-adk] [--member <IAM_MEMBER>]" >&2
+  echo "${USAGE}" >&2
   exit 1
 fi
+
+# Roles that include discoveryengine.agents.manage bypass RESTRICTED per-agent
+# sharing for every agent in the app, so never grant them to machine callers.
+case "${ROLE}" in
+  roles/owner|roles/editor|roles/discoveryengine.admin|roles/discoveryengine.editor|roles/discoveryengine.agentspaceAdmin)
+    echo "Error: ${ROLE} includes discoveryengine.agents.manage, which bypasses RESTRICTED per-agent sharing." >&2
+    echo "       Grant roles/discoveryengine.user or roles/discoveryengine.agentspaceUser to machine callers." >&2
+    exit 1
+    ;;
+esac
 
 if [[ -z "${PROJECT_ID:-}" || "${PROJECT_ID}" == "your-gcp-project-id" ]]; then
   echo "Error: Set PROJECT_ID in .env or environment first." >&2
@@ -72,11 +101,11 @@ if [[ "${BOOTSTRAP_ADK}" == "true" ]]; then
 fi
 
 if [[ -n "${MEMBER}" ]]; then
-  echo "==> Granting least-privilege roles/discoveryengine.user to ${MEMBER}..."
+  echo "==> Granting least-privilege ${ROLE} to ${MEMBER}..."
   gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
     --member="${MEMBER}" \
-    --role="roles/discoveryengine.user" \
+    --role="${ROLE}" \
     --condition=None \
     --quiet
-  echo "Done. (Note: IAM propagation can take 30-60 seconds.)"
+  echo "Done. (Note: IAM changes can take several minutes to take effect.)"
 fi

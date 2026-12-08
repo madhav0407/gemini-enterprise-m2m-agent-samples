@@ -18,6 +18,7 @@ fi
 ALLOW_LOCAL_IMPERSONATION=false
 IMPERSONATOR_EMAIL=""
 GRANT_AGENT_ACCESS=false
+ASSIGN_LICENSE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -34,6 +35,10 @@ while [[ $# -gt 0 ]]; do
       GRANT_AGENT_ACCESS=true
       shift
       ;;
+    --assign-license)
+      ASSIGN_LICENSE=true
+      shift
+      ;;
     -h|--help)
       cat <<EOF
 Usage: $0 [options]
@@ -44,6 +49,9 @@ Options:
   --impersonator <EMAIL>        Grant roles/iam.serviceAccountTokenCreator to a specific user email.
   --grant-agent-access          Also grant roles/discoveryengine.agentUser on ADK_AGENT_ID immediately
                                 (omit to test the 403 unshared baseline first).
+  --assign-license              Assign a Gemini Enterprise license to DIRECT_SA_EMAIL using
+                                LICENSE_CONFIG_ID from .env (skip if the app's multi-region uses
+                                automatic license assignment).
 EOF
       exit 0
       ;;
@@ -84,6 +92,20 @@ fi
 # Layer 1: Project-level least-privilege role (roles/discoveryengine.user)
 "${REPO_ROOT}/00-iam-setup/setup_project_iam.sh" --member "serviceAccount:${DIRECT_SA_EMAIL}"
 
+PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+  PYTHON_BIN="python3"
+fi
+
+# License: the caller needs a Gemini Enterprise license in the app's multi-region.
+if [[ "${ASSIGN_LICENSE}" == "true" ]]; then
+  echo "==> Assigning a Gemini Enterprise license to ${DIRECT_SA_EMAIL}..."
+  "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/assign_license.py" \
+    --member "serviceAccount:${DIRECT_SA_EMAIL}"
+else
+  echo "==> Skipping license assignment (pass --assign-license, or rely on automatic license assignment)."
+fi
+
 if [[ "${ALLOW_LOCAL_IMPERSONATION}" == "true" ]]; then
   if [[ -z "${IMPERSONATOR_EMAIL}" ]]; then
     IMPERSONATOR_EMAIL="$(gcloud config get-value account 2>/dev/null || true)"
@@ -104,10 +126,6 @@ if [[ "${GRANT_AGENT_ACCESS}" == "true" ]]; then
   if [[ -z "${ADK_AGENT_ID:-}" || "${ADK_AGENT_ID}" == "your-adk-agent-id" ]]; then
     echo "Error: Set ADK_AGENT_ID in .env before passing --grant-agent-access." >&2
     exit 1
-  fi
-  PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
-  if [[ ! -x "${PYTHON_BIN}" ]]; then
-    PYTHON_BIN="python3"
   fi
   echo "==> Granting per-agent roles/discoveryengine.agentUser on agent ${ADK_AGENT_ID}..."
   "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/set_agent_iam.py" \

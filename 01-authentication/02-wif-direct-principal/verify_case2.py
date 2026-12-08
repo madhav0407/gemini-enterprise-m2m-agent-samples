@@ -12,6 +12,11 @@ per-agent IAM enforcement with zero GCP Service Accounts:
    attribute grant         `attribute.department/it-ops` allows BOTH `it-bot-1` and
                            `it-bot-2` (HTTP 200), while blocking `fin-bot-1`
                            (`department=finance` in the same WIF pool -> HTTP 403).
+
+Prerequisite: each workload subject (it-bot-1, it-bot-2, fin-bot-1) needs a Gemini
+Enterprise license in the app's multi-region (setup_wif_pool.sh --assign-license,
+or automatic license assignment). Licensing the subjects that are expected to be
+blocked keeps the 403 checks about IAM rather than licensing.
 """
 
 from __future__ import annotations
@@ -20,7 +25,6 @@ import argparse
 import importlib.util
 from pathlib import Path
 import sys
-import time
 
 import google.auth
 from google.auth.transport.requests import Request
@@ -32,6 +36,13 @@ if str(REPO_ROOT) not in sys.path:
 
 from shared.config import SampleConfig, load_config  # noqa: E402
 from shared.ge_client import ApiResult, invoke_a2a_send  # noqa: E402
+from shared.wait_utils import (  # noqa: E402
+    DEFAULT_MAX_WAIT_SECONDS,
+    NEGATIVE_CHECK_MAX_WAIT_SECONDS,
+    LicenseRequiredError,
+    retry_until_success,
+    wait_for_status,
+)
 from shared.wif_utils import (  # noqa: E402
     exchange_oidc_for_sts_token,
     mint_demo_oidc_jwt,
@@ -59,56 +70,57 @@ def _get_admin_adc_token() -> str:
 
 
 def _mint_sts_token(
-    config: SampleConfig, pool_id: str, provider_id: str, subject: str, department: str
+    config: SampleConfig,
+    pool_id: str,
+    provider_id: str,
+    subject: str,
+    department: str,
+    max_wait_seconds: float,
 ) -> str:
-    for attempt in range(1, 13):
-        try:
-            jwt_token = mint_demo_oidc_jwt(
-                project_number=config.project_number,
-                pool_id=pool_id,
-                provider_id=provider_id,
-                subject=subject,
-                department=department,
-            )
-            return exchange_oidc_for_sts_token(
-                project_number=config.project_number,
-                pool_id=pool_id,
-                provider_id=provider_id,
-                subject_token=jwt_token,
-            )
-        except Exception as exc:  # noqa: BLE001
-            if attempt == 12:
-                raise
-            print(
-                f"      Waiting for WIF provider propagation ({subject}, attempt {attempt}/12: {exc})..."
-            )
-            time.sleep(5)
-    raise RuntimeError("Unreachable")
+    def _mint() -> str:
+        jwt_token = mint_demo_oidc_jwt(
+            project_number=config.project_number,
+            pool_id=pool_id,
+            provider_id=provider_id,
+            subject=subject,
+            department=department,
+        )
+        return exchange_oidc_for_sts_token(
+            project_number=config.project_number,
+            pool_id=pool_id,
+            provider_id=provider_id,
+            subject_token=jwt_token,
+        )
+
+    return retry_until_success(
+        _mint,
+        max_wait_seconds=max_wait_seconds,
+        label=f"WIF provider propagation ({subject})",
+    )
 
 
-def _call_with_expected_status(
+def _expect_status(
     config: SampleConfig,
     token: str,
     agent_id: str,
     prompt: str,
     expected_status: int,
-    max_attempts: int = 12,
+    max_wait_seconds: float,
 ) -> ApiResult:
-    res: ApiResult | None = None
-    for attempt in range(1, max_attempts + 1):
-        res = invoke_a2a_send(config, token, agent_id, prompt)
-        if res.status_code == expected_status:
-            return res
-        if attempt < max_attempts:
-            print(
-                f"      Waiting for IAM propagation (attempt {attempt}/{max_attempts}, "
-                f"got HTTP {res.status_code}, expecting {expected_status})..."
-            )
-            time.sleep(5)
-    assert res is not None
-    raise AssertionError(
-        f"Expected HTTP {expected_status} on agent {agent_id}, got {res.status_code}: {res.raw_body}"
+    return wait_for_status(
+        lambda: invoke_a2a_send(config, token, agent_id, prompt),
+        expected_status,
+        max_wait_seconds=max_wait_seconds,
     )
+
+
+def _agent_user_members(policy: dict) -> list[str]:
+    return [
+        m
+        for b in policy.get("bindings", [])
+        if b.get("role") == "roles/discoveryengine.agentUser"
+        for m in b.get("members", [])
+    ]
 
 
 def parse_args() -> argparse.Namespace:
@@ -119,6 +131,15 @@ def parse_args() -> argparse.Namespace:
         "--cleanup-grant",
         action="store_true",
         help="Remove the WIF principalSet binding from ADK_AGENT_ID at the end.",
+    )
+    parser.add_argument(
+        "--max-wait",
+        type=int,
+        default=DEFAULT_MAX_WAIT_SECONDS,
+        help=(
+            "Seconds to wait for each IAM change to take effect "
+            f"(default: {DEFAULT_MAX_WAIT_SECONDS})."
+        ),
     )
     return parser.parse_args()
 
@@ -152,18 +173,12 @@ def main() -> None:
         add_members=[],
         remove_members=[bot1_principal, it_dept_set],
     )
-    initial_users = [
-        m
-        for b in clean_policy.get("bindings", [])
-        if b.get("role") == "roles/discoveryengine.agentUser"
-        for m in b.get("members", [])
-    ]
-    print(f"  Current roles/discoveryengine.agentUser members: {initial_users}\n")
+    print(f"  Current roles/discoveryengine.agentUser members: {_agent_user_members(clean_policy)}\n")
 
     print("Minting 1-hop Google STS tokens for 3 simulated external workloads:")
-    tok_it_bot1 = _mint_sts_token(config, pool_id, provider_id, "it-bot-1", "it-ops")
-    tok_it_bot2 = _mint_sts_token(config, pool_id, provider_id, "it-bot-2", "it-ops")
-    tok_fin_bot1 = _mint_sts_token(config, pool_id, provider_id, "fin-bot-1", "finance")
+    tok_it_bot1 = _mint_sts_token(config, pool_id, provider_id, "it-bot-1", "it-ops", args.max_wait)
+    tok_it_bot2 = _mint_sts_token(config, pool_id, provider_id, "it-bot-2", "it-ops", args.max_wait)
+    tok_fin_bot1 = _mint_sts_token(config, pool_id, provider_id, "fin-bot-1", "finance", args.max_wait)
     print("  - it-bot-1  (sub='it-bot-1',  department='it-ops')")
     print("  - it-bot-2  (sub='it-bot-2',  department='it-ops')")
     print("  - fin-bot-1 (sub='fin-bot-1', department='finance')\n")
@@ -175,8 +190,8 @@ def main() -> None:
     print("[Step 1/3] Unshared Baseline (No WIF principals granted on IT Incident Agent)")
     print("  What we are testing: Pool has project-level roles/discoveryengine.user,")
     print("                       but ZERO per-agent roles/discoveryengine.agentUser bindings.")
-    r_base = _call_with_expected_status(
-        config, tok_it_bot1, config.adk_agent_id, prompt_it, expected_status=403
+    r_base = _expect_status(
+        config, tok_it_bot1, config.adk_agent_id, prompt_it, 403, args.max_wait
     )
     print(f"  PASS -> it-bot-1 blocked with HTTP 403 ({r_base.error_message})\n")
 
@@ -193,29 +208,33 @@ def main() -> None:
         add_members=[bot1_principal],
         remove_members=[it_dept_set],
     )
-    step2_users = [
-        m
-        for b in pol_step2.get("bindings", [])
-        if b.get("role") == "roles/discoveryengine.agentUser"
-        for m in b.get("members", [])
-    ]
-    print(f"    Active agentUser members: {step2_users}")
+    print(f"    Active agentUser members: {_agent_user_members(pol_step2)}")
 
-    r_b1 = _call_with_expected_status(
-        config, tok_it_bot1, config.adk_agent_id, prompt_it, expected_status=200
+    r_b1 = _expect_status(
+        config, tok_it_bot1, config.adk_agent_id, prompt_it, 200, args.max_wait
     )
-    assert "VERIFIED-ADK-2026" in r_b1.answer_text, r_b1.answer_text
+    assert "VERIFIED-ADK-2026" in r_b1.answer_text, (r_b1.answer_text, r_b1.error_message)
     print("  PASS -> it-bot-1 allowed on IT Agent: HTTP 200 (VERIFIED-ADK-2026)")
 
-    r_b2 = _call_with_expected_status(
-        config, tok_it_bot2, config.adk_agent_id, prompt_it, expected_status=403, max_attempts=3
+    r_b2 = _expect_status(
+        config,
+        tok_it_bot2,
+        config.adk_agent_id,
+        prompt_it,
+        403,
+        NEGATIVE_CHECK_MAX_WAIT_SECONDS,
     )
     print(
         f"  PASS -> sibling it-bot-2 (same pool & 'it-ops' dept, different sub) blocked: HTTP 403 ({r_b2.error_message})"
     )
 
-    r_b1_fin = _call_with_expected_status(
-        config, tok_it_bot1, config.workflow_agent_id, prompt_fin, expected_status=403, max_attempts=3
+    r_b1_fin = _expect_status(
+        config,
+        tok_it_bot1,
+        config.workflow_agent_id,
+        prompt_fin,
+        403,
+        NEGATIVE_CHECK_MAX_WAIT_SECONDS,
     )
     print(
         f"  PASS -> it-bot-1 blocked on unshared Finance Agent ({config.workflow_agent_id}): HTTP 403 ({r_b1_fin.error_message})\n"
@@ -235,28 +254,27 @@ def main() -> None:
         add_members=[it_dept_set],
         remove_members=[bot1_principal],
     )
-    step3_users = [
-        m
-        for b in pol_step3.get("bindings", [])
-        if b.get("role") == "roles/discoveryengine.agentUser"
-        for m in b.get("members", [])
-    ]
-    print(f"    Active agentUser members: {step3_users}")
+    print(f"    Active agentUser members: {_agent_user_members(pol_step3)}")
 
-    r_c2 = _call_with_expected_status(
-        config, tok_it_bot2, config.adk_agent_id, prompt_it, expected_status=200
+    r_c2 = _expect_status(
+        config, tok_it_bot2, config.adk_agent_id, prompt_it, 200, args.max_wait
     )
-    assert "VERIFIED-ADK-2026" in r_c2.answer_text, r_c2.answer_text
+    assert "VERIFIED-ADK-2026" in r_c2.answer_text, (r_c2.answer_text, r_c2.error_message)
     print("  PASS -> it-bot-2 (department=it-ops) now allowed via group: HTTP 200 (VERIFIED-ADK-2026)")
 
-    r_c1 = _call_with_expected_status(
-        config, tok_it_bot1, config.adk_agent_id, prompt_it, expected_status=200
+    r_c1 = _expect_status(
+        config, tok_it_bot1, config.adk_agent_id, prompt_it, 200, args.max_wait
     )
-    assert "VERIFIED-ADK-2026" in r_c1.answer_text, r_c1.answer_text
+    assert "VERIFIED-ADK-2026" in r_c1.answer_text, (r_c1.answer_text, r_c1.error_message)
     print("  PASS -> it-bot-1 (department=it-ops) allowed via group: HTTP 200 (VERIFIED-ADK-2026)")
 
-    r_fin = _call_with_expected_status(
-        config, tok_fin_bot1, config.adk_agent_id, prompt_it, expected_status=403, max_attempts=3
+    r_fin = _expect_status(
+        config,
+        tok_fin_bot1,
+        config.adk_agent_id,
+        prompt_it,
+        403,
+        NEGATIVE_CHECK_MAX_WAIT_SECONDS,
     )
     print(
         f"  PASS -> fin-bot-1 (department=finance in the SAME pool) still blocked: HTTP 403 ({r_fin.error_message})\n"
@@ -276,4 +294,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LicenseRequiredError as exc:
+        raise SystemExit(f"\nFAILED: {exc}") from None

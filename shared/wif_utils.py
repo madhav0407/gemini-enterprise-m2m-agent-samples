@@ -59,14 +59,6 @@ def principal_uri(project_number: str, pool_id: str, subject: str) -> str:
     )
 
 
-def principal_set_pool_uri(project_number: str, pool_id: str) -> str:
-    """Returns a pool-wide WIF IAM member string (`principalSet://.../*`)."""
-    return (
-        f"principalSet://iam.googleapis.com/projects/{project_number}"
-        f"/locations/global/workloadIdentityPools/{pool_id}/*"
-    )
-
-
 def principal_set_department_uri(
     project_number: str, pool_id: str, department: str
 ) -> str:

@@ -14,6 +14,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 import google.auth
@@ -30,6 +31,9 @@ from shared.ge_client import list_agents  # noqa: E402
 
 DEFAULT_DEFINITION_PATH = SCRIPT_DIR / "agent_definition.json"
 DEFAULT_INSTRUCTION_PATH = SCRIPT_DIR / "instruction.md"
+# States the agent passes through while it's still being created or deployed.
+TRANSITIONAL_STATES = ("CREATING", "DEPLOYING")
+SETTLE_TIMEOUT_SECONDS = 180
 
 
 def load_definition(definition_path: Path, instruction_path: Path) -> dict[str, Any]:
@@ -94,6 +98,20 @@ def create_or_reuse_agent(
     return resp.json()
 
 
+def _wait_for_settled_state(
+    agent_url: str, headers: dict[str, str], agent: dict[str, Any]
+) -> dict[str, Any]:
+    """Polls the agent while it's still being created or deployed."""
+    deadline = time.monotonic() + SETTLE_TIMEOUT_SECONDS
+    while agent.get("state") in TRANSITIONAL_STATES and time.monotonic() < deadline:
+        print(f"Agent state is {agent.get('state')}; waiting for it to settle...")
+        time.sleep(5)
+        resp = requests.get(agent_url, headers=headers, timeout=60)
+        resp.raise_for_status()
+        agent = resp.json()
+    return agent
+
+
 def deploy_and_enable(
     config: SampleConfig,
     token: str,
@@ -113,7 +131,7 @@ def deploy_and_enable(
 
     get_resp = requests.get(agent_url, headers=headers, timeout=60)
     get_resp.raise_for_status()
-    agent = get_resp.json()
+    agent = _wait_for_settled_state(agent_url, headers, get_resp.json())
     state = agent.get("state")
     print(f"State after :deployLowCode = {state}")
 
@@ -267,6 +285,15 @@ def main() -> None:
         )
     )
     print(f"\nAdd to your .env:\n  WORKFLOW_AGENT_ID={agent_id}")
+
+    state = agent.get("state")
+    if state != "ENABLED":
+        raise SystemExit(
+            f"\nError: the agent's state is {state}, not ENABLED. Principals with "
+            "roles/discoveryengine.agentUser can call a Workflow Builder agent only "
+            "after it's published and ENABLED. Publish or enable it in the Gemini "
+            "Enterprise web app, then rerun this script."
+        )
 
 
 if __name__ == "__main__":

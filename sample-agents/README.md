@@ -53,7 +53,7 @@ This 1-node low-code agent runs natively inside Gemini Enterprise with no extern
 ```bash
 python sample-agents/workflow-finance-policy-agent/create_and_publish.py
 ```
-Pass `--restricted` to lock the agent to `RESTRICTED` visibility immediately, or lock it later via `00-iam-setup/set_agent_iam.py --agent-id <WORKFLOW_AGENT_ID> --set-restricted`.
+Pass `--restricted` to lock the agent to `RESTRICTED` visibility immediately, or lock it later via `00-iam-setup/set_agent_iam.py --agent-id <WORKFLOW_AGENT_ID> --set-restricted`. The script waits for the agent to finish deploying and exits with an error if it doesn't end up `ENABLED`, because principals with `roles/discoveryengine.agentUser` can call a Workflow Builder agent only after it's published and `ENABLED`.
 
 > **Note (Web App UI visibility):** New Gemini Enterprise apps default the **Enable chat agents** (`no-code-agent-builder`) toggle to off, which hides Workflow Builder (`LowCodeAgent`) cards in the Web App's **Your agents** section even when the agent is `ENABLED` and working via API. Turn on **Enable chat agents** in Cloud Console (**Configurations → Feature management**) or pass `--enable-web-ui` to `create_and_publish.py` if you also want to view the agent in the Web App.
 

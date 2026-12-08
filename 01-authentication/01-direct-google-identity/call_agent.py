@@ -39,7 +39,12 @@ def get_service_account_token(
     config: SampleConfig, auth_mode: str = "auto"
 ) -> tuple[str, str]:
     """Returns (access_token, resolved_identity_description) without JSON keys."""
-    source_creds, _ = google.auth.default(scopes=[CLOUD_PLATFORM_SCOPE])
+    # Bill API usage (including the IAM Credentials call that impersonation
+    # makes) to the sample project, not to whatever quota project your local
+    # ADC happens to carry.
+    source_creds, _ = google.auth.default(
+        scopes=[CLOUD_PLATFORM_SCOPE], quota_project_id=config.project_id
+    )
     attached_sa = getattr(source_creds, "service_account_email", None)
 
     use_adc = auth_mode == "adc" or (
@@ -144,6 +149,10 @@ def main() -> None:
     )
     print(f"HTTP Status     : {result.status_code}")
     if result.status_code != 200:
+        print(f"Error           : {result.error_message}")
+        raise SystemExit(1)
+    if result.task_state and result.error_message:
+        print(f"Task State      : {result.task_state}")
         print(f"Error           : {result.error_message}")
         raise SystemExit(1)
 

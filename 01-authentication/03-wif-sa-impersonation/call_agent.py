@@ -195,6 +195,10 @@ def main() -> None:
     if result.status_code != 200:
         print(f"Error           : {result.error_message}")
         raise SystemExit(1)
+    if result.task_state and result.error_message:
+        print(f"Task State      : {result.task_state}")
+        print(f"Error           : {result.error_message}")
+        raise SystemExit(1)
 
     if result.session_or_context_id:
         print(f"Context ID      : {result.session_or_context_id}")

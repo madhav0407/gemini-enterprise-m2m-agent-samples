@@ -20,6 +20,8 @@ fi
 
 CUSTOM_ISSUER_URI=""
 ALLOWED_AUDIENCES=""
+ASSIGN_LICENSE=false
+LICENSE_SUBJECTS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,6 +31,15 @@ while [[ $# -gt 0 ]]; do
       ;;
     --allowed-audiences)
       ALLOWED_AUDIENCES="$2"
+      shift 2
+      ;;
+    --assign-license)
+      ASSIGN_LICENSE=true
+      shift
+      ;;
+    --license-subject)
+      ASSIGN_LICENSE=true
+      LICENSE_SUBJECTS+=("$2")
       shift 2
       ;;
     -h|--help)
@@ -41,6 +52,12 @@ Options:
                               instead of the local .local-idp/jwks.json simulator.
   --allowed-audiences <AUD>   Optional comma-separated allowed audiences when using
                               --issuer-uri (defaults to the WIF provider URI).
+  --assign-license            Assign Gemini Enterprise licenses (LICENSE_CONFIG_ID in .env)
+                              to the demo workload subjects it-bot-1, it-bot-2, and
+                              fin-bot-1. Skip if the app's multi-region uses automatic
+                              license assignment.
+  --license-subject <SUB>     License this google.subject instead of the demo subjects
+                              (repeatable; implies --assign-license).
 EOF
       exit 0
       ;;
@@ -146,6 +163,22 @@ fi
 # federated STS tokens can call Discovery Engine APIs and attribute quota.
 POOL_PRINCIPAL_SET="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL_ID}/*"
 "${REPO_ROOT}/00-iam-setup/setup_project_iam.sh" --member "${POOL_PRINCIPAL_SET}"
+
+# Licenses are per workload: each google.subject that calls Gemini Enterprise
+# needs its own license, even though Layer 1 is granted to the whole pool.
+if [[ "${ASSIGN_LICENSE}" == "true" ]]; then
+  if [[ ${#LICENSE_SUBJECTS[@]} -eq 0 ]]; then
+    LICENSE_SUBJECTS=("it-bot-1" "it-bot-2" "fin-bot-1")
+  fi
+  LICENSE_ARGS=()
+  for subject in "${LICENSE_SUBJECTS[@]}"; do
+    LICENSE_ARGS+=(--member "${subject}")
+  done
+  echo "==> Assigning Gemini Enterprise licenses to workload subjects: ${LICENSE_SUBJECTS[*]}..."
+  "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/assign_license.py" "${LICENSE_ARGS[@]}"
+else
+  echo "==> Skipping license assignment (pass --assign-license, or rely on automatic license assignment)."
+fi
 
 echo ""
 echo "WIF Pool ready:"

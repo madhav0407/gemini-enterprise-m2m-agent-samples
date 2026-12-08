@@ -11,11 +11,16 @@ Verifies both layers of defense (SA impersonation gate + per-agent IAM gate):
                          Finance Expense Policy Agent before `:setIamPolicy`.
 3. Per-agent IAM grant : Admin grants `roles/discoveryengine.agentUser` to
                          `serviceAccount:ge-m2m-wif-caller@...` on WORKFLOW_AGENT_ID
-                         (preserving `etag` + existing `agentOwner`), and `fin-bot-1`
-                         receives HTTP 200 with `$350` + `POLICY-FIN-2026`.
+                         (preserving version, `etag`, and existing bindings such as
+                         `agentOwner`), and `fin-bot-1` receives HTTP 200 with `$350` +
+                         `POLICY-FIN-2026`.
 4. Reverse isolation   : That same `ge-m2m-wif-caller@...` token is rejected with
                          HTTP 403 when calling the unshared IT Incident Agent
                          (`ADK_AGENT_ID`) in the same Gemini Enterprise app.
+
+Prerequisite: WIF_SA_EMAIL (the identity Gemini Enterprise sees in this pattern)
+needs a Gemini Enterprise license in the app's multi-region
+(setup_wif_impersonation.sh --assign-license, or automatic license assignment).
 """
 
 from __future__ import annotations
@@ -24,7 +29,6 @@ import argparse
 import importlib.util
 from pathlib import Path
 import sys
-import time
 
 import google.auth
 from google.auth.transport.requests import Request
@@ -36,6 +40,13 @@ if str(REPO_ROOT) not in sys.path:
 
 from shared.config import SampleConfig, load_config  # noqa: E402
 from shared.ge_client import ApiResult, invoke_a2a_send  # noqa: E402
+from shared.wait_utils import (  # noqa: E402
+    DEFAULT_MAX_WAIT_SECONDS,
+    NEGATIVE_CHECK_MAX_WAIT_SECONDS,
+    LicenseRequiredError,
+    retry_until_success,
+    wait_for_status,
+)
 from shared.wif_utils import (  # noqa: E402
     exchange_oidc_for_sts_token,
     impersonate_service_account,
@@ -61,28 +72,19 @@ def _get_admin_adc_token() -> str:
     return creds.token
 
 
-def _call_with_expected_status(
+def _expect_status(
     config: SampleConfig,
     token: str,
     agent_id: str,
     prompt: str,
     expected_status: int,
-    max_attempts: int = 12,
+    max_wait_seconds: float,
 ) -> ApiResult:
-    res: ApiResult | None = None
-    for attempt in range(1, max_attempts + 1):
-        res = invoke_a2a_send(config, token, agent_id, prompt)
-        if res.status_code == expected_status:
-            return res
-        if attempt < max_attempts:
-            print(
-                f"    Waiting for IAM propagation (attempt {attempt}/{max_attempts}, "
-                f"got HTTP {res.status_code}, expecting {expected_status})..."
-            )
-            time.sleep(5)
-    assert res is not None
-    raise AssertionError(
-        f"Expected HTTP {expected_status} on agent {agent_id}, got {res.status_code}: {res.raw_body}"
+    return wait_for_status(
+        lambda: invoke_a2a_send(config, token, agent_id, prompt),
+        expected_status,
+        max_wait_seconds=max_wait_seconds,
+        indent="    ",
     )
 
 
@@ -94,6 +96,15 @@ def parse_args() -> argparse.Namespace:
         "--cleanup-grant",
         action="store_true",
         help="Remove the per-agent IAM binding on WORKFLOW_AGENT_ID at the end.",
+    )
+    parser.add_argument(
+        "--max-wait",
+        type=int,
+        default=DEFAULT_MAX_WAIT_SECONDS,
+        help=(
+            "Seconds to wait for each IAM change to take effect "
+            f"(default: {DEFAULT_MAX_WAIT_SECONDS})."
+        ),
     )
     return parser.parse_args()
 
@@ -162,20 +173,19 @@ def main() -> None:
     print(
         f"  fin-bot-1 (department='finance') exchanges STS token for 15-min {sa_email} token..."
     )
-    fin_sa_token = ""
-    for attempt in range(1, 13):
+
+    def _impersonate_fin_bot() -> str:
         status_code, tok_or_err = impersonate_service_account(sts_fin, sa_email, 900)
-        if status_code == 200:
-            fin_sa_token = tok_or_err
-            break
-        if attempt == 12:
-            raise RuntimeError(
-                f"fin-bot-1 failed to impersonate {sa_email} ({status_code}): {tok_or_err}"
-            )
-        print(
-            f"    Waiting for workloadIdentityUser IAM propagation (attempt {attempt}/12, HTTP {status_code})..."
-        )
-        time.sleep(5)
+        if status_code != 200:
+            raise RuntimeError(f"HTTP {status_code}: {tok_or_err}")
+        return tok_or_err
+
+    fin_sa_token = retry_until_success(
+        _impersonate_fin_bot,
+        max_wait_seconds=args.max_wait,
+        label="workloadIdentityUser IAM propagation",
+        indent="    ",
+    )
     print(f"  Hop-2 impersonation succeeded -> minted 900s token for {sa_email}")
 
     prompt_fin = (
@@ -184,8 +194,8 @@ def main() -> None:
     )
     prompt_it = "Check status and verification code for INC-100."
 
-    r_before = _call_with_expected_status(
-        config, fin_sa_token, config.workflow_agent_id, prompt_fin, expected_status=403
+    r_before = _expect_status(
+        config, fin_sa_token, config.workflow_agent_id, prompt_fin, 403, args.max_wait
     )
     print(
         f"  PASS -> {sa_email} blocked on Finance Agent before sharing: HTTP 403 ({r_before.error_message})\n"
@@ -206,10 +216,10 @@ def main() -> None:
     )
     print(f"    Active Finance Agent bindings: {updated_pol.get('bindings')}")
 
-    r_after = _call_with_expected_status(
-        config, fin_sa_token, config.workflow_agent_id, prompt_fin, expected_status=200
+    r_after = _expect_status(
+        config, fin_sa_token, config.workflow_agent_id, prompt_fin, 200, args.max_wait
     )
-    assert "POLICY-FIN-2026" in r_after.answer_text, r_after.answer_text
+    assert "POLICY-FIN-2026" in r_after.answer_text, (r_after.answer_text, r_after.error_message)
     print(f"  PASS -> Finance Agent returned HTTP 200 | Answer: {r_after.answer_text}\n")
 
     # --- Step 4: Reverse cross-agent isolation against IT Incident Agent ---
@@ -217,13 +227,13 @@ def main() -> None:
     print(
         f"  Calling IT Incident Agent ({config.adk_agent_id}) in the SAME app as {sa_email}..."
     )
-    r_other = _call_with_expected_status(
+    r_other = _expect_status(
         config,
         fin_sa_token,
         config.adk_agent_id,
         prompt_it,
-        expected_status=403,
-        max_attempts=3,
+        403,
+        NEGATIVE_CHECK_MAX_WAIT_SECONDS,
     )
     print(
         f"  PASS -> {sa_email} blocked on IT Incident Agent: HTTP 403 ({r_other.error_message})\n"
@@ -243,4 +253,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LicenseRequiredError as exc:
+        raise SystemExit(f"\nFAILED: {exc}") from None

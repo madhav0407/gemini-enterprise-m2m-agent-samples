@@ -10,6 +10,9 @@ Verifies:
                          from ADK_AGENT_ID.
 4. Cross-agent 403     : Same Service Account still gets HTTP 403 when calling
                          WORKFLOW_AGENT_ID (Finance Expense Policy Agent) in the same app.
+
+Prerequisite: DIRECT_SA_EMAIL needs a Gemini Enterprise license in the app's
+multi-region (setup_sa.sh --assign-license, or automatic license assignment).
 """
 
 from __future__ import annotations
@@ -18,7 +21,6 @@ import argparse
 import importlib.util
 from pathlib import Path
 import sys
-import time
 
 import google.auth
 from google.auth.transport.requests import Request
@@ -32,6 +34,16 @@ for path in (str(REPO_ROOT), str(SCRIPT_DIR)):
 from call_agent import get_service_account_token  # noqa: E402
 from shared.config import load_config  # noqa: E402
 from shared.ge_client import invoke_a2a_send  # noqa: E402
+from shared.wait_utils import (  # noqa: E402
+    DEFAULT_MAX_WAIT_SECONDS,
+    NEGATIVE_CHECK_MAX_WAIT_SECONDS,
+    LicenseRequiredError,
+    retry_until_success,
+    wait_for_status,
+)
+
+PROMPT_IT = "Check status and verification code for INC-100."
+PROMPT_FIN = "What is the Tier-1 city hotel cap and Policy ID?"
 
 
 def _load_set_agent_iam_module():
@@ -61,6 +73,15 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Remove the per-agent IAM binding at the end of the test.",
     )
+    parser.add_argument(
+        "--max-wait",
+        type=int,
+        default=DEFAULT_MAX_WAIT_SECONDS,
+        help=(
+            "Seconds to wait for each IAM change to take effect "
+            f"(default: {DEFAULT_MAX_WAIT_SECONDS})."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -83,41 +104,22 @@ def main() -> None:
         config, admin_token, config.adk_agent_id, add_members=[], remove_members=[sa_member]
     )
 
-    sa_token = ""
-    identity_desc = ""
-    for attempt in range(1, 13):
-        try:
-            sa_token, identity_desc = get_service_account_token(
-                config, auth_mode="impersonate"
-            )
-            break
-        except Exception as exc:  # noqa: BLE001
-            if attempt == 12:
-                raise
-            print(
-                f"Waiting for Service Account impersonation IAM propagation "
-                f"(attempt {attempt}/12: {exc})..."
-            )
-            time.sleep(5)
+    sa_token, identity_desc = retry_until_success(
+        lambda: get_service_account_token(config, auth_mode="impersonate"),
+        max_wait_seconds=args.max_wait,
+        label="Service Account impersonation IAM propagation",
+        indent="",
+    )
     print(f"Minted caller token for: {identity_desc}\n")
 
-    # Step 1: Unshared baseline -> expect 403
+    # Step 1: Unshared baseline -> expect 403 (a grant from an earlier run may
+    # still be propagating its revocation).
     print("[1/4] Calling RESTRICTED IT Incident Agent BEFORE per-agent IAM grant...")
-    res_before = None
-    for attempt in range(1, 7):
-        res_before = invoke_a2a_send(
-            config,
-            sa_token,
-            config.adk_agent_id,
-            "Check status and verification code for INC-100.",
-        )
-        if res_before.status_code == 403:
-            break
-        print(f"      Waiting for IAM revocation propagation (attempt {attempt}/6, got {res_before.status_code})...")
-        time.sleep(5)
-    assert res_before is not None and res_before.status_code == 403, (
-        f"Expected HTTP 403 before grant, got {res_before.status_code if res_before else None}: "
-        f"{res_before.raw_body if res_before else None}"
+    res_before = wait_for_status(
+        lambda: invoke_a2a_send(config, sa_token, config.adk_agent_id, PROMPT_IT),
+        403,
+        max_wait_seconds=args.max_wait,
+        label="IAM revocation propagation",
     )
     print(f"      PASS -> HTTP 403 ({res_before.error_message})\n")
 
@@ -130,24 +132,15 @@ def main() -> None:
 
     # Step 3: Authorized call -> expect 200 + VERIFIED-ADK-2026
     print("[3/4] Calling IT Incident Agent AFTER per-agent IAM grant...")
-    res_after = None
-    for attempt in range(1, 13):
-        res_after = invoke_a2a_send(
-            config,
-            sa_token,
-            config.adk_agent_id,
-            "Check status and verification code for INC-100.",
-        )
-        if res_after.status_code == 200:
-            break
-        print(f"      Waiting for IAM grant propagation (attempt {attempt}/12, got {res_after.status_code})...")
-        time.sleep(5)
-    assert res_after is not None and res_after.status_code == 200, (
-        f"Expected HTTP 200 after grant, got {res_after.status_code if res_after else None}: "
-        f"{res_after.error_message if res_after else None}"
+    res_after = wait_for_status(
+        lambda: invoke_a2a_send(config, sa_token, config.adk_agent_id, PROMPT_IT),
+        200,
+        max_wait_seconds=args.max_wait,
+        label="IAM grant propagation",
     )
     assert "VERIFIED-ADK-2026" in res_after.answer_text, (
-        f"Expected VERIFIED-ADK-2026 in answer, got: {res_after.answer_text!r}"
+        f"Expected VERIFIED-ADK-2026 in answer, got: {res_after.answer_text!r} "
+        f"({res_after.error_message or 'no error'})"
     )
     print(f"      PASS -> HTTP 200 | Answer: {res_after.answer_text}\n")
 
@@ -156,14 +149,11 @@ def main() -> None:
         f"[4/4] Calling Finance Expense Policy Agent ({config.workflow_agent_id}) "
         "in the SAME app without sharing..."
     )
-    res_other = invoke_a2a_send(
-        config,
-        sa_token,
-        config.workflow_agent_id,
-        "What is the Tier-1 city hotel cap and Policy ID?",
-    )
-    assert res_other.status_code == 403, (
-        f"Expected HTTP 403 on unshared Finance agent, got {res_other.status_code}: {res_other.raw_body}"
+    res_other = wait_for_status(
+        lambda: invoke_a2a_send(config, sa_token, config.workflow_agent_id, PROMPT_FIN),
+        403,
+        max_wait_seconds=NEGATIVE_CHECK_MAX_WAIT_SECONDS,
+        label="cross-agent denial",
     )
     print(f"      PASS -> HTTP 403 ({res_other.error_message})\n")
 
@@ -177,4 +167,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except LicenseRequiredError as exc:
+        raise SystemExit(f"\nFAILED: {exc}") from None

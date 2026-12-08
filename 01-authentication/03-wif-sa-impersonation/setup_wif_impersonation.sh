@@ -20,6 +20,7 @@ fi
 
 ALLOWED_DEPARTMENT="finance"
 GRANT_AGENT_ACCESS=false
+ASSIGN_LICENSE=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -31,6 +32,10 @@ while [[ $# -gt 0 ]]; do
       GRANT_AGENT_ACCESS=true
       shift
       ;;
+    --assign-license)
+      ASSIGN_LICENSE=true
+      shift
+      ;;
     -h|--help)
       cat <<EOF
 Usage: $0 [options]
@@ -40,6 +45,10 @@ Options:
                           via roles/iam.workloadIdentityUser (default: finance).
   --grant-agent-access    Also grant roles/discoveryengine.agentUser on WORKFLOW_AGENT_ID
                           immediately (omit to test the 403 unshared baseline first).
+  --assign-license        Assign a Gemini Enterprise license to WIF_SA_EMAIL (the identity
+                          Gemini Enterprise sees in this pattern) using LICENSE_CONFIG_ID
+                          from .env. Skip if the app's multi-region uses automatic license
+                          assignment.
 EOF
       exit 0
       ;;
@@ -94,6 +103,21 @@ fi
 # Layer 1: Grant project-level roles/discoveryengine.user to the Service Account
 "${REPO_ROOT}/00-iam-setup/setup_project_iam.sh" --member "serviceAccount:${WIF_SA_EMAIL}"
 
+PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
+if [[ ! -x "${PYTHON_BIN}" ]]; then
+  PYTHON_BIN="python3"
+fi
+
+# License: Gemini Enterprise sees the impersonated Service Account (not the
+# external workload), so the Service Account is the identity that needs a license.
+if [[ "${ASSIGN_LICENSE}" == "true" ]]; then
+  echo "==> Assigning a Gemini Enterprise license to ${WIF_SA_EMAIL}..."
+  "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/assign_license.py" \
+    --member "serviceAccount:${WIF_SA_EMAIL}"
+else
+  echo "==> Skipping license assignment (pass --assign-license, or rely on automatic license assignment)."
+fi
+
 WIF_IMPERSONATOR_MEMBER="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${WIF_POOL_ID}/attribute.department/${ALLOWED_DEPARTMENT}"
 echo "==> Granting roles/iam.workloadIdentityUser on ${WIF_SA_EMAIL} to:"
 echo "    ${WIF_IMPERSONATOR_MEMBER}"
@@ -107,10 +131,6 @@ if [[ "${GRANT_AGENT_ACCESS}" == "true" ]]; then
   if [[ -z "${WORKFLOW_AGENT_ID:-}" || "${WORKFLOW_AGENT_ID}" == "your-workflow-agent-id" ]]; then
     echo "Error: Set WORKFLOW_AGENT_ID in .env before passing --grant-agent-access." >&2
     exit 1
-  fi
-  PYTHON_BIN="${REPO_ROOT}/.venv/bin/python"
-  if [[ ! -x "${PYTHON_BIN}" ]]; then
-    PYTHON_BIN="python3"
   fi
   echo "==> Granting per-agent roles/discoveryengine.agentUser on Finance Agent ${WORKFLOW_AGENT_ID}..."
   "${PYTHON_BIN}" "${REPO_ROOT}/00-iam-setup/set_agent_iam.py" \
