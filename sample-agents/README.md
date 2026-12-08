@@ -5,11 +5,11 @@ This directory contains two minimal, deterministic sample agents in **distinct b
 | Sample Agent | Domain | Runtime | Registration Type | Deterministic Verification Output |
 | --- | --- | --- | --- | --- |
 | [`adk-it-incident-agent/`](adk-it-incident-agent/) | **IT Operations** | **ADK** on **Vertex AI Agent Engine** (`us-central1`) | `adkAgentDefinition` | `INC-100` → `OPEN (P1)` + `VERIFIED-ADK-2026` |
-| [`workflow-finance-policy-agent/`](workflow-finance-policy-agent/) | **Finance** | **Gemini Enterprise Workflow Builder** (native 1-node low-code) | `lowCodeAgentDefinition` | Tier-1 hotel cap `$350/night` + `POLICY-FIN-2026` |
+| [`workflow-finance-policy-agent/`](workflow-finance-policy-agent/) | **Finance** | **Gemini Enterprise Workflow Builder** (native 1-node chat agent) | Created in the Gemini Enterprise web app | Tier-1 hotel cap `$350/night` + `POLICY-FIN-2026` |
 
 ## Why Two Distinct Domains?
 
-- **Proves real agent execution:** Both agents return deterministic codes (`VERIFIED-ADK-2026` via a Python tool; `POLICY-FIN-2026` with Google Search disabled) so a generic fallback answer can never be mistaken for a successful agent call.
+- **Proves real agent execution:** Both agents return deterministic codes (`VERIFIED-ADK-2026` via a Python tool; `POLICY-FIN-2026` from the agent's instructions, with no data sources or tools attached) so a generic fallback answer can never be mistaken for a successful agent call.
 - **Proves per-agent IAM isolation:** Granting an `it-ops` bot `roles/discoveryengine.agentUser` on the **IT Incident Agent** returns `200 OK`, while calling the **Finance Expense Policy Agent** in the *same* Gemini Enterprise app returns `403 PERMISSION_DENIED`.
 
 ## 1. ADK IT Incident Agent (`adk-it-incident-agent/`)
@@ -47,18 +47,28 @@ adk web
 
 ## 2. Native Workflow Builder Finance Policy Agent (`workflow-finance-policy-agent/`)
 
-This 1-node low-code agent runs natively inside Gemini Enterprise with no external Vertex AI Agent Engine hosting required.
+This 1-node chat agent runs natively inside Gemini Enterprise with no external Vertex AI Agent Engine hosting required. Create it in the Gemini Enterprise web app with Workflow Builder; it takes about a minute.
 
-### Option A: Programmatic Create & Publish
-```bash
-python sample-agents/workflow-finance-policy-agent/create_and_publish.py
-```
-Pass `--restricted` to lock the agent to `RESTRICTED` visibility immediately, or lock it later via `00-iam-setup/set_agent_iam.py --agent-id <WORKFLOW_AGENT_ID> --set-restricted`. The script waits for the agent to finish deploying and exits with an error if it doesn't end up `ENABLED`, because principals with `roles/discoveryengine.agentUser` can call a Workflow Builder agent only after it's published and `ENABLED`.
+### Prerequisites
+- A Gemini Enterprise administrator has turned on the **Enable chat agents** and **Enable Agent Gallery** feature toggles for the app (in the Google Cloud console, open your app on the **Gemini Enterprise** page, click **Configurations**, then the **Feature Management** tab). For details, see [Manage web app features](https://cloud.google.com/gemini/enterprise/docs/manage-web-app-features).
 
-> **Note (Web App UI visibility):** New Gemini Enterprise apps default the **Enable chat agents** (`no-code-agent-builder`) toggle to off, which hides Workflow Builder (`LowCodeAgent`) cards in the Web App's **Your agents** section even when the agent is `ENABLED` and working via API. Turn on **Enable chat agents** in Cloud Console (**Configurations → Feature management**) or pass `--enable-web-ui` to `create_and_publish.py` if you also want to view the agent in the Web App.
+### Create the agent
+Follow [Create a chat agent using the flow builder](https://cloud.google.com/gemini/enterprise/docs/workflow-builder/create-chat-agent#create-agent-flow):
+1. Open your Gemini Enterprise web app and click **+ New agent > Chat agent**, then click **Proceed to builder**.
+2. Click the agent node and set:
+   - **Name:** `Finance Expense Policy Agent`
+   - **Description:** `Answers internal Finance travel and procurement policy questions.`
+   - **Instructions:** paste the contents of [`workflow-finance-policy-agent/instruction.md`](workflow-finance-policy-agent/instruction.md).
+   - **Model:** a **Flash** model.
+   - **Data and tools:** leave empty. Don't add data sources or tools (including Google Search), so answers come only from the instructions.
+3. In the **Preview** tab, ask `What is the Tier-1 city hotel cap and Policy ID?` and confirm the answer includes `$350` and `POLICY-FIN-2026`.
+4. Click **Create** to publish the agent. (Leaving the canvas without clicking **Create** keeps the agent as a draft, which can't be shared.)
 
-### Option B: Create via Gemini Enterprise Web App (UI Fallback)
-If `v1alpha` programmatic creation of `lowCodeAgentDefinition` is not enabled on your project, create the exact same agent in under a minute in the Gemini Enterprise Web App (**Agent Designer / Workflow Builder**):
-1. Create a new agent named **`Finance Expense Policy Agent`**.
-2. Copy the prompt from [`workflow-finance-policy-agent/instruction.md`](workflow-finance-policy-agent/instruction.md) into the agent's instructions and disable Google Search grounding.
-3. Publish/enable the agent, copy its numeric Agent ID into `.env` as `WORKFLOW_AGENT_ID`, and lock it to `RESTRICTED` using `00-iam-setup/set_agent_iam.py`.
+### Find the agent ID and lock the agent to `RESTRICTED`
+1. Find the agent's numeric ID by following [Find the agent ID](https://cloud.google.com/gemini/enterprise/docs/invoke-agent-streamassist#find-agent-id) (listing agents requires an admin role), and set it in `.env` as `WORKFLOW_AGENT_ID`.
+2. Check the agent's state, then lock it to `RESTRICTED`:
+   ```bash
+   python3 00-iam-setup/set_agent_iam.py --agent-id "${WORKFLOW_AGENT_ID}" --show
+   python3 00-iam-setup/set_agent_iam.py --agent-id "${WORKFLOW_AGENT_ID}" --set-restricted
+   ```
+   Callers with `roles/discoveryengine.agentUser` can use the agent only when its state is `ENABLED`. If `--show` reports `PRIVATE` (available only to its creator), share the agent from the web app first, as described in [Share a chat agent](https://cloud.google.com/gemini/enterprise/docs/workflow-builder/share-chat-agent); `set_agent_iam.py` can't update the policy of a `PRIVATE` agent.
